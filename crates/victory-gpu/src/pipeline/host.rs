@@ -1,4 +1,4 @@
-//! Host pipelines for title pipelines (decision 0007, step 3): the
+﻿//! Host pipelines for title pipelines (decision 0007, step 3): the
 //! title's graphics state with the translated shaders, under a root
 //! signature of our own that the translated shaders' bindings define
 //! (`victory_shader::emit`): per stage one block of root constants for the
@@ -552,8 +552,10 @@ impl HostPipeline {
         let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
         let mut samplers = Vec::new();
         let mut bound = Vec::new();
+        let mut threads_seen: Vec<Option<[u32; 3]>> = Vec::new();
         for &(shader, visibility) in &stages {
-            let t = &shader.translated()?.host;
+            let full = shader.translated()?;
+            let t = &full.host;
             let mut stage = Stage {
                 shader: shader.clone(),
                 user_data: None,
@@ -561,9 +563,9 @@ impl HostPipeline {
                 root_srvs: Vec::new(),
                 root_uavs: Vec::new(),
             };
+            threads_seen.push(full.threads);
             let dwords = t.user_data_dwords();
             if dwords > 0 {
-                stage.user_data = Some((params.len() as u32, dwords));
                 params.push(D3D12_ROOT_PARAMETER1 {
                     ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
                     Anonymous: D3D12_ROOT_PARAMETER1_0 {
@@ -703,7 +705,16 @@ impl HostPipeline {
             let pso = match made {
                 Ok(pso) => pso,
                 Err(e) => {
-                    tracing::warn!(error = %e, ?shaders, "host pipeline refused");
+                    tracing::warn!(
+                        error = %e,
+                        ?shaders,
+                        params = params.len(),
+                        ranges = ranges.len(),
+                        samplers = samplers.len(),
+                        dwords = params.iter().map(|p| unsafe { p.Anonymous.Constants.Num32BitValues }).max().unwrap_or(0),
+                        ?threads_seen,
+                        "host pipeline refused"
+                    );
                     host.log_messages();
                     return None;
                 }
