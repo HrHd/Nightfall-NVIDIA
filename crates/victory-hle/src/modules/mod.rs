@@ -1,4 +1,4 @@
-//! Implementations, one module per area of the console API.
+﻿//! Implementations, one module per area of the console API.
 //!
 //! Adding an API: write an `extern "system"` function named exactly like
 //! the import, then list it with `hle_export!` in the module's `module()`.
@@ -12,6 +12,7 @@
 pub mod apu;
 pub mod audio;
 pub mod d3d12x;
+pub mod fidelityfx;
 pub mod display;
 pub mod dsp;
 #[cfg(windows)]
