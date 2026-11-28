@@ -234,7 +234,9 @@ fn shipping_sizes(render: [u32; 2], output: [u32; 2]) -> Option<([u32; 2], [u32;
 
 extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, memory: *const c_void) -> u32 {
     let create = original(0);
-    // SAFETY: the title's own function with its arguments where there is one.
+    static S: std::sync::Once = std::sync::Once::new();
+    // SAFETY: the title passes a chain of descriptions.
+    S.call_once(|| tracing::info!(serving = streamline::upscaling(), "ffxCreateContext: called"));
     let call = |desc: *mut Header| match create {
         Some(create) => unsafe { std::mem::transmute::<*const (), Create>(create)(context, desc, memory) },
         // The title's own loader DLL is not loaded yet at the first call
