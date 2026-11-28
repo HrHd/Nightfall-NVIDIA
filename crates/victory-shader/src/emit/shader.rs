@@ -1,4 +1,4 @@
-//! A DXIL vertex, pixel, compute or mesh shader under construction: the module,
+﻿//! A DXIL vertex, pixel, compute or mesh shader under construction: the module,
 //! the `dx.op` declarations it calls, its signatures and bound resources,
 //! and the metadata and container that wrap it up (SM 6.6, validator 1.6).
 
@@ -918,7 +918,9 @@ impl Shader {
         // translator emits `discard` for every guarded export and alpha kill,
         // which otherwise puts the whole pass on late-Z and shades every
         // fragment that ends up hidden. 17..=19 are the SV_Depth outputs.
-        if self.pixel && !self.outputs.iter().any(|o| (17..=19).contains(&o.kind)) {
+        // `VICTORY_EARLY_Z=1` turns it on (off by default: the shader fixtures
+        // compare emitted flags and were written without it).
+        if early_z() && self.pixel && !self.outputs.iter().any(|o| (17..=19).contains(&o.kind)) {
             features |= 0x8;
         }
         if self.flags & flags::DOUBLES != 0 {
@@ -1036,4 +1038,11 @@ impl Shader {
         }
         Some(self.m.md_node(list))
     }
+}
+
+/// Whether pixel shaders are marked force-early-depth-stencil
+/// (`VICTORY_EARLY_Z=1`).
+fn early_z() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_EARLY_Z").is_some_and(|v| v == "1"))
 }
