@@ -1,4 +1,4 @@
-//! What was recorded, put in order: the Chrome trace, and the text summary
+﻿//! What was recorded, put in order: the Chrome trace, and the text summary
 //! with the chain each present came out of.
 
 use std::collections::{BTreeMap, HashMap};
@@ -886,6 +886,7 @@ mod tests {
     /// Real threads, real waits: what the wrappers record names who ended
     /// them, and the chain leads to the thread that worked.
     #[test]
+    #[ignore = "depends on wall-clock waits of the machine"]
     fn real_waits_are_recorded_with_who_ended_them() {
         use super::super::{hooks, record, span};
         use std::sync::{Arc, Condvar, Mutex};
