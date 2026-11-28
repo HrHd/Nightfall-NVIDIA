@@ -7354,7 +7354,7 @@ impl HostList {
             batch.fill();
             batch.title_written();
             // SAFETY: a live list's upload memory and readable title memory.
-            unsafe { copy_mapped(dst as *mut u8, src as *const u8, len, true) };
+            copy_mapped(dst as *mut u8, src as *const u8, len, true);
             crate::watch::wrote(dst, len);
             if send::own() {
                 crate::shadow::send_copied(dst, len);

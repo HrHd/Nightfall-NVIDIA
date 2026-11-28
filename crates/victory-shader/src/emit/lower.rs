@@ -1183,7 +1183,7 @@ pub(super) fn with_first_half_pairs<R>(translate: impl FnOnce() -> R) -> R {
 }
 
 /// Whether programs with console lanes in groups of several host waves take their console
-/// threads from a group counter (	icket). `VICTORY_THREAD_TICKET=0`: as before.
+/// threads from a group counter (ticket). `VICTORY_THREAD_TICKET=0`: as before.
 fn ticket_on() -> bool {
     std::env::var_os("VICTORY_THREAD_TICKET").is_none_or(|v| v != "0")
 }

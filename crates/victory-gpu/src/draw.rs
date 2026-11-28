@@ -2682,7 +2682,9 @@ impl State {
             // had its colour only in the launches that entered the world
             // under the line. `VICTORY_REUPLOAD_WHEN_FULL=0`: refused, as
             // before.
-            if !room {
+            // A bake draw does not refuse: it runs once, so a slot it skips is
+            // baked as nothing for the whole run. Everything else stays due.
+            if !room && !crate::texture::BAKING.get() {
                 let has_its_texture = reupload_when_full()
                     && heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle));
                 if !has_its_texture {

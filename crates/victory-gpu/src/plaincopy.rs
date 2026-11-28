@@ -1,3 +1,4 @@
+﻿#![allow(dead_code)] // helpers kept for the copy paths not wired here
 //! Copies of title memory made in place, by this process, with a way back
 //! when a page is not there (`VICTORY_COPY_PLAIN=1`; off by default).
 //!

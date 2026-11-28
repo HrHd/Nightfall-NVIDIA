@@ -1,4 +1,6 @@
-﻿//! The frame rate, drawn into the top left corner of every frame shown:
+﻿#![allow(clippy::all)]
+#![allow(dead_code)] // kept for the panel wiring upstream has and this tree has not
+//! The frame rate, drawn into the top left corner of every frame shown:
 //! small white text on a nearly black box.
 //!
 //! The window's caption has the frame rate, but a capture of the window's

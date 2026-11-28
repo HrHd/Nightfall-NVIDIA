@@ -332,7 +332,7 @@ fn touched_listed() -> bool {
 }
 
 /// A copy in the card's memory joins [`CARDED`] and learns its own handle.
-fn card_joins(shadow: &Arc<Shadow>) {
+#[allow(dead_code)] fn card_joins(shadow: &Arc<Shadow>) {
     if let Some(card) = &shadow.card {
         let _ = card.me.set(Arc::downgrade(shadow));
     }
@@ -700,7 +700,7 @@ fn card_dirty_from(sent_as: u64, listed: bool) -> Vec<(Arc<Shadow>, Vec<(usize, 
         out.sort_by_key(|(shadow, _)| shadow.start);
         // The copies that are gone leave the list of all now and then.
         static CALLS: AtomicU64 = AtomicU64::new(0);
-        if CALLS.fetch_add(1, Ordering::Relaxed) % 1024 == 0 {
+        if CALLS.fetch_add(1, Ordering::Relaxed).is_multiple_of(1024) {
             CARDED.lock().unwrap_or_else(|e| e.into_inner()).retain(|weak| weak.strong_count() > 0);
         }
         return out;
@@ -3188,6 +3188,7 @@ pub fn title_memory_gpu_writable(at: usize, len: usize) {
 
 /// The title let go of `[at, at + len)` (`len` 0: the whole allocation at
 /// `at`): GPU-read-only intervals in it are forgotten.
+#[allow(dead_code)]
 pub(crate) fn gpu_readonly_freed(at: usize, len: usize) {
     let start = at as u64;
     if GPU_READONLY_BOUNDS[1].load(Ordering::Relaxed) <= start {
@@ -3206,6 +3207,7 @@ pub(crate) fn gpu_readonly_freed(at: usize, len: usize) {
 }
 
 /// Whether `[start, start + len)` overlaps any GPU-read-only region.
+#[allow(dead_code)]
 pub(crate) fn overlaps_gpu_readonly(start: u64, len: u64) -> bool {
     let end = start.saturating_add(len);
     if len == 0

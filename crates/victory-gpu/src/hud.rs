@@ -1,4 +1,6 @@
-﻿//! The developer panel in the top left corner: identity, frame rate, a graph
+﻿#![allow(clippy::all)]
+#![allow(dead_code)] // kept for the panel wiring upstream has and this tree has not
+//! The developer panel in the top left corner: identity, frame rate, a graph
 //! of the last frames and the numbers behind them (frame and card times,
 //! draws and drops, video and system memory).
 //!
@@ -223,7 +225,7 @@ pub(crate) fn draw(
 static LISTED: AtomicU32 = AtomicU32::new(0);
 
 /// The panel's picture: dots, laid out. `scale` pixels a dot.
-fn panel(s: &Snapshot, graph: &[u16; KEEP], scale: u32) -> (u32, u32, Vec<bool>) {
+fn panel(s: &Snapshot, _graph: &[u16; KEEP], scale: u32) -> (u32, u32, Vec<bool>) {
     const CHARS: usize = 44;
     const ROWS: usize = 11;
     let mut dots = vec![false; CHARS * ROWS * 6 * 2];
@@ -250,7 +252,7 @@ fn panel(s: &Snapshot, graph: &[u16; KEEP], scale: u32) -> (u32, u32, Vec<bool>)
         }
     };
     let _ = &mut text;
-    let mut line = |dots: &mut Vec<bool>, y: usize, t: &str| {
+    let line = |dots: &mut Vec<bool>, y: usize, t: &str| {
         let mut at = 0;
         for c in t.chars() {
             put(dots, at, y, c);
