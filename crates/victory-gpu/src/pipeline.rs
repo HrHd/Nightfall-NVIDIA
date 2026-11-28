@@ -1,4 +1,4 @@
-//! Pipeline states. Both descriptions start as on PC: the root signature,
+﻿//! Pipeline states. Both descriptions start as on PC: the root signature,
 //! then the shader stages (five for graphics, one for compute); streams
 //! carry the rest of the graphics state as subobjects of the standard
 //! types.
@@ -67,6 +67,7 @@ pub(crate) struct Shader {
     pub(crate) bakes: bool,
     /// A `CSComputeSkinning*` program: it prepares geometry for acceleration
     /// structures, which nothing reads while the BVH builder is off.
+    #[allow(dead_code)] // only a diagnostics build asks
     pub(crate) skins: bool,
     container: Vec<u8>,
     /// Its part in the stand-in for the indirect light.

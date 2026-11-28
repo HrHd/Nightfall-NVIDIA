@@ -3703,7 +3703,7 @@ pub(crate) mod aside;
 pub(crate) mod awake;
 mod card_steps;
 pub(crate) mod indirects;
-#[cfg(feature = "diagnostics")]
+
 mod panel;
 mod menu;
 mod font;

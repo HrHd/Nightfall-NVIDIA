@@ -1,4 +1,5 @@
-﻿//! The run's numbers on the picture, in every build (`VICTORY_PANEL=1`; off
+﻿#![allow(dead_code)] // parts only a diagnostics build draws
+//! The run's numbers on the picture, in every build (`VICTORY_PANEL=1`; off
 //! by default; F3 or the settings menu shows and hides it while our window
 //! has the focus; the time spent recording is counted in diagnostics builds
 //! only): white
