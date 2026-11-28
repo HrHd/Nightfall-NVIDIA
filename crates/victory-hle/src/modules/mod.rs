@@ -52,6 +52,7 @@ pub(crate) fn all() -> Vec<HleModule> {
         xgameruntime::module(),
         gameinput::module(),
         d3d12x::module(),
+    fidelityfx::module(),
         audio::module(),
         dsp::module(),
         xg::module(),

@@ -332,6 +332,9 @@ extern "C" fn ffxConfigure(context: *mut *mut c_void, desc: *mut Header) -> u32 
 
 extern "C" fn ffxQuery(context: *mut *mut c_void, desc: *mut Header) -> u32 {
     let Some(query) = original(3) else { return PARAMETER };
+    {
+        static S: std::sync::Once = std::sync::Once::new(); S.call_once(|| tracing::info!("ffxQuery: called"));
+    }
     if !desc.is_null() {
         // SAFETY: the title passes a description.
         let kind = unsafe { (*desc).kind };
@@ -348,6 +351,9 @@ extern "C" fn ffxQuery(context: *mut *mut c_void, desc: *mut Header) -> u32 {
 
 extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
     let Some(dispatch) = original(4) else { return PARAMETER };
+    {
+        static S: std::sync::Once = std::sync::Once::new(); S.call_once(|| tracing::info!("ffxDispatch: called"));
+    }
     // SAFETY: the title's own function, with its arguments.
     let own = || unsafe { std::mem::transmute::<*const (), Call>(dispatch)(context, desc) };
     if context.is_null() || desc.is_null() {
@@ -442,6 +448,24 @@ fn upscale(d: &DispatchUpscale, created: &Created, context: usize) -> Upscale {
         frame_ms: d.frame_time_delta,
     }
 }
+
+/// The upscaler loader, so the title finds our dispatch when it looks the
+/// names up itself (the title resolves this DLL with `GetProcAddress`, not
+/// through its import table, so binding its imports alone is not enough).
+pub(crate) fn module() -> crate::HleModule {
+    crate::HleModule {
+        name: "fidelityfx",
+        dlls: &[LOADER_DLL],
+        exports: vec![
+            crate::HleExport { name: "ffxCreateContext", address: ffxCreateContext as *const () as usize },
+            crate::HleExport { name: "ffxDestroyContext", address: ffxDestroyContext as *const () as usize },
+            crate::HleExport { name: "ffxConfigure", address: ffxConfigure as *const () as usize },
+            crate::HleExport { name: "ffxQuery", address: ffxQuery as *const () as usize },
+            crate::HleExport { name: "ffxDispatch", address: ffxDispatch as *const () as usize },
+        ],
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
