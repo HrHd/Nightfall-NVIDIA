@@ -38,7 +38,8 @@ pub use plan::Mode;
 
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use crate::object::This;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -863,6 +864,57 @@ fn note(host: &crate::host::HostList, up: &Upscale, id: u64) {
     host.mark_upscale(id);
 }
 
+/// The depth target and the two-channel target the title last drew into, when
+/// no upscale is recorded: the loader is bound and never called on this build
+/// (proven 22:18 with DLSS both on and off), so frame generation has to be
+/// given the frame's own inputs rather than ones an upscale named.
+static LAST_DEPTH: AtomicUsize = AtomicUsize::new(0);
+static LAST_MOTION: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether `this` looks like a motion vector target: a two-channel float at
+/// the size the frame is drawn at.
+fn looks_like_motion(this: This) -> bool {
+    let Some(copy) = crate::resource::host_copy(this) else { return false };
+    // SAFETY: a live texture.
+    let desc = unsafe { copy.texture.GetDesc() };
+    matches!(desc.Format.0, 34 | 35 | 16 | 10) && desc.Width > 0
+}
+
+/// The title drew into `depth` and `targets` (host-side ids, 0 for none).
+pub(crate) fn saw_inputs(depth: usize, targets: &[usize]) {
+    if !FG_READY.load(Acquire) {
+        return;
+    }
+    
+    if depth != 0 && LAST_DEPTH.load(Relaxed) != depth {
+        LAST_DEPTH.store(depth, Relaxed);
+    }
+    if LAST_MOTION.load(Relaxed) == 0 {
+        for &t in targets {
+            if t != 0 && looks_like_motion(t as This) {
+                LAST_MOTION.store(t, Relaxed);
+                break;
+            }
+        }
+    }
+}
+
+/// A camera for the no-upscale path: the sizes we have and the usual planes
+/// (the title's own are only known through an upscale, which never comes).
+fn plain_camera(size: [u32; 2]) -> plan::Camera {
+    plan::Camera {
+        jitter: [0.0, 0.0],
+        motion_scale: [1.0, 1.0],
+        render: size,
+        output: size,
+        near: 0.1,
+        far: 1000.0,
+        fov_y: 0.7,
+        reset: false,
+        flags: 0,
+    }
+}
+
 /// The inputs of an upscaling for frame generation.
 struct Noted {
     id: u64,
@@ -1383,6 +1435,22 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
             .filter(|n| n.id > PRESENTED_ID.load(Relaxed))
             .map(|n| (n.id, n.depth.clone(), n.motion.clone(), n.camera))
     };
+    // No upscale recorded: tag the frame's own depth and motion vectors, with
+    // a camera of the sizes we have. (The title binds the FidelityFX loader
+    // and never calls it, so nothing else ever notes inputs.)
+    let fresh = fresh.or_else(|| {
+        let (depth, motion) = (LAST_DEPTH.load(Relaxed), LAST_MOTION.load(Relaxed));
+        if depth == 0 || motion == 0 {
+            return None;
+        }
+        let id = u64::from(frame) + 1;
+        if id <= PRESENTED_ID.load(Relaxed) {
+            return None;
+        }
+        let depth = crate::resource::host_copy(depth as This)?;
+        let motion = crate::resource::host_copy(motion as This)?;
+        Some((id, Source::Host(depth), Source::Host(motion), plain_camera(planes.size)))
+    });
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     let on = if let Some((id, depth, motion, camera)) = fresh {
         PRESENTED_ID.store(id, Relaxed);

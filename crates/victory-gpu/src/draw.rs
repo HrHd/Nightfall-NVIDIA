@@ -1662,6 +1662,10 @@ impl State {
                 }
             }
         }
+        // Frame generation without an upscale: what the frame's own depth and
+        // motion vector targets are, for the next present to tag.
+        #[cfg(windows)]
+        crate::streamline::saw_inputs(self.depth, &self.targets);
         const RENDER_TARGET: u32 = 0x4;
         for &t in &self.targets {
             crate::list::ensure_state(list, t as This, RENDER_TARGET);
