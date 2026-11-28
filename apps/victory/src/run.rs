@@ -1,4 +1,4 @@
-use std::path::Path;
+﻿use std::path::Path;
 
 use anyhow::{Context, Result};
 
@@ -87,12 +87,14 @@ pub fn run(
         image.base(),
         image.info().image_base
     );
-    let resolver = HleResolver::new(if strict {
+    let base = HleResolver::new(if strict {
         HostPolicy::none()
     } else {
         HostPolicy::default()
     });
-    let wanted = |dll: &str| title_dll(&resolver.host, dll);
+    let wanted = |dll: &str| title_dll(&base.host, dll);
+    // DLSS takes the title's own FidelityFX upscale when it runs.
+    let resolver = victory_hle::modules::fidelityfx::Interpose { inner: &base };
     let title_dir = exe.parent().unwrap_or(Path::new("."));
     // A missing manifest leaves id 0 and no storage quota.
     let manifest =
@@ -187,7 +189,7 @@ pub fn run(
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
     let late = LateDlls {
-        host: resolver.host.clone(),
+        host: base.host.clone(),
         title_dir: title_dir.to_owned(),
         cache_dir: images,
         policy,
