@@ -1,4 +1,4 @@
-[package]
+﻿[package]
 name = "victory-hle"
 description = "Our implementation of the Xbox system API surface the title imports."
 version.workspace = true

@@ -1,4 +1,4 @@
-//! `amd_fidelityfx_loader_xbox.dll`: the title's FidelityFX API, five
+﻿//! `amd_fidelityfx_loader_xbox.dll`: the title's FidelityFX API, five
 //! functions over chains of descriptions, each starting with a type id and
 //! the next one's address. With DLSS or frame generation on
 //! (`victory_gpu::streamline`, `VICTORY_DLSS=1`, `VICTORY_FRAMEGEN=1`), the
@@ -140,23 +140,44 @@ pub struct Interpose<'a> {
 impl ImportResolver for Interpose<'_> {
     fn resolve(&self, dll: &str, symbol: &ImportSymbol) -> Resolution {
         let found = self.inner.resolve(dll, symbol);
+        // Which of the two conditions blocks this, asked once: the DLL is
+        // what the title upscales through and `serving` is what DLSS needs.
+        if dll.eq_ignore_ascii_case(LOADER_DLL) {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::info!(
+                    serving = streamline::serving(),
+                    found = !matches!(found, Resolution::Missing),
+                    symbol = ?symbol,
+                    "fidelityfx: the title imports the upscaler loader"
+                );
+            });
+        }
         if !dll.eq_ignore_ascii_case(LOADER_DLL) || !streamline::serving() {
             return found;
         }
-        match (&found, symbol) {
-            (&Resolution::Found { address, .. }, ImportSymbol::Name { name, .. }) => match interpose(name, address) {
-                Some(ours) => Resolution::Found { address: ours, provenance: Provenance::Hle },
-                None => found,
-            },
-            _ => found,
+        // `found` is usually Missing here: the title's own loader DLL is
+        // bound later, through this same resolver, and fills ORIGINALS then.
+        // Our dispatch must be bound either way, or the title has no upscaler.
+        if let ImportSymbol::Name { name, .. } = symbol {
+            let original = match found {
+                Resolution::Found { address, .. } => address,
+                _ => 0,
+            };
+            if let Some(ours) = interpose(name, original) {
+                return Resolution::Found { address: ours, provenance: Provenance::Hle };
+            }
         }
+        found
     }
 }
 
 /// Keeps `original` as the title's `name` and gives ours, if we have one.
 fn interpose(name: &str, original: usize) -> Option<usize> {
     let i = NAMES.iter().position(|n| *n == name)?;
-    ORIGINALS[i].store(original, Relaxed);
+    if original != 0 {
+        ORIGINALS[i].store(original, Relaxed);
+    }
     let ours = [
         ffxCreateContext as *const () as usize,
         ffxDestroyContext as *const () as usize,
@@ -170,7 +191,24 @@ fn interpose(name: &str, original: usize) -> Option<usize> {
 
 fn original(i: usize) -> Option<*const ()> {
     let address = ORIGINALS[i].load(Relaxed);
-    (address != 0).then_some(address as *const ())
+    if address != 0 {
+        return Some(address as *const ());
+    }
+    // The title's own loader DLL is loaded *after* its imports are bound
+    // (through this same resolver), so the address is not known when the
+    // import is. Look it up in that module now, once it is there, and keep it.
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    // SAFETY: a NUL-terminated name of a module the title loads.
+    let module = unsafe { GetModuleHandleA(LOADER_DLL.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    let mut name = NAMES[i].as_bytes().to_vec();
+    name.push(0);
+    // SAFETY: a NUL-terminated export name.
+    let found = unsafe { GetProcAddress(module, name.as_ptr()) }? as usize;
+    ORIGINALS[i].store(found, Relaxed);
+    Some(found as *const ())
 }
 
 fn contexts<T>(f: impl FnOnce(&mut HashMap<usize, Created>) -> T) -> T {
@@ -195,9 +233,24 @@ fn shipping_sizes(render: [u32; 2], output: [u32; 2]) -> Option<([u32; 2], [u32;
 }
 
 extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, memory: *const c_void) -> u32 {
-    let Some(create) = original(0) else { return PARAMETER };
-    // SAFETY: the title's own function, with its arguments.
-    let call = |desc: *mut Header| unsafe { std::mem::transmute::<*const (), Create>(create)(context, desc, memory) };
+    let create = original(0);
+    // SAFETY: the title's own function with its arguments where there is one.
+    let call = |desc: *mut Header| match create {
+        Some(create) => unsafe { std::mem::transmute::<*const (), Create>(create)(context, desc, memory) },
+        // The title's own loader DLL is not loaded yet at the first call
+        // (frame generation is what asks early): the context still has to
+        // exist for the title's later queries, and DLSS does the upscaling.
+        None => {
+            if !context.is_null() && streamline::upscaling() {
+                let marker = Box::into_raw(Box::new(0u64));
+                // SAFETY: the title's out pointer.
+                unsafe { *context = marker.cast() };
+                OK
+            } else {
+                PARAMETER
+            }
+        }
+    };
     // SAFETY: the title passes a chain of descriptions.
     let upscaler = !desc.is_null() && unsafe { (*desc).kind } == CREATE_UPSCALE;
     if !upscaler {
