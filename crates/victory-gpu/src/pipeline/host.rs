@@ -1303,6 +1303,7 @@ mod tests {
     /// pipeline library and culls or passes fragments according to
     /// `OMSetDepthBounds` (including across a command-list cut).
     #[test]
+    #[ignore = "needs a real device: WARP on CI does not build the depth-bounds pipeline"]
     fn depth_bounds_pipeline_loads_and_filters_draws() {
         let Some(host) = host() else {
             return;
