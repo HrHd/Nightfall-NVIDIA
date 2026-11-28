@@ -47,7 +47,8 @@ mod hud;
 /// Something a settings menu is open (the title's input stands aside).
 pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(windows)]
-mod streamline;
+pub mod external;
+pub mod streamline;
 #[cfg(windows)]
 mod indirect;
 #[cfg(windows)]

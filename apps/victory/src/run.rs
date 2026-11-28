@@ -50,6 +50,15 @@ pub fn run(
     if execute {
         check_cpu_features()?;
     }
+    // DLSS and frame generation (`VICTORY_DLSS`, `VICTORY_FRAMEGEN`):
+    // Streamline is set up before any device exists, and stays off with a
+    // printed reason when it cannot be.
+    match victory_gpu::streamline::Asked::from_env() {
+        Ok(asked) => {
+            let _ = victory_gpu::streamline::init(&asked);
+        }
+        Err(why) => println!("Streamline            off: {why}"),
+    }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
     let cfg = victory_core::Config::load()?;

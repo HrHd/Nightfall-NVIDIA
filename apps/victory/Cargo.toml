@@ -1,4 +1,4 @@
-[package]
+﻿[package]
 name = "victory"
 description = "Command-line front end: inspect, census, convert, run."
 version.workspace = true
@@ -14,6 +14,7 @@ victory-loader.workspace = true
 victory-hle.workspace = true
 victory-shader = { workspace = true, features = ["host"] }
 victory-game.workspace = true
+victory-gpu.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 memchr.workspace = true
@@ -28,6 +29,7 @@ diagnostics = [
     "victory-hle/diagnostics",
     "victory-loader/diagnostics",
     "victory-shader/diagnostics",
+    "victory-gpu/diagnostics",
 ]
 
 [lints]

@@ -1,4 +1,4 @@
-//! Command allocators and command lists.
+﻿//! Command allocators and command lists.
 //!
 //! The title's inlined code writes packets into a list only while its put
 //! pointer is below a limit, and calls the list's method otherwise. Our
@@ -185,7 +185,7 @@ pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
     }
     // SAFETY: the title passes one of our lists.
     unsafe { (*this.cast::<List>()).host.as_ref() }
-}
+    }
 
 /// The host side of a submitted list, taken from it: a queue that waits
 /// for a fence runs it later, and the title may reset the list meanwhile.
@@ -2371,6 +2371,36 @@ static NEWER_LIST_FUNCTIONS: Table<160> = Table(list_table(true));
 static THIN_FUNCTIONS: Table<160> = Table(thin::table(false));
 #[cfg(windows)]
 static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
+
+pub(crate) type External = Box<dyn FnOnce(&crate::host::HostList) -> bool + Send>;
+
+/// Runs `work` at this place of title list `this`: now (this tree has no
+/// deferred translation, so [`crate::list::thin::put_external`] always
+/// declines).
+pub(crate) fn run_external(this: This, work: External) {
+    with_state(this, |host, state| {
+        if work(host) {
+            state.replay(host);
+        }
+    });
+}
+
+/// Runs `work` at this place of title list `this`, or hands it back to be run
+/// at translation when the list is deferred (`VICTORY_THIN`).
+pub(crate) fn external(this: This, work: External) -> bool {
+    if this.is_null() {
+        return false;
+    }
+    let work = match thin::put_external(this, work) {
+        Ok(()) => return true,
+        Err(work) => work,
+    };
+    if host_list(this).is_none() {
+        return false;
+    }
+    run_external(this, work);
+    true
+}
 
 #[cfg(test)]
 mod tests {

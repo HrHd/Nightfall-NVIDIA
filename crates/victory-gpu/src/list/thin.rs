@@ -1,4 +1,4 @@
-//! List calls that only write down their arguments (`VICTORY_THIN=1`); what
+﻿//! List calls that only write down their arguments (`VICTORY_THIN=1`); what
 //! they mean is worked out by threads of ours, beside the title's.
 //!
 //! Why: the title makes 45,000 to 60,000 list calls a frame. Each was
@@ -854,6 +854,13 @@ const MINE: [(usize, *const ()); 50] = [
     (130, sync as *const ()),
     (137, list_reset_x as *const ()),
 ];
+
+
+/// `work` at this place of the list's calls. This tree translates on the
+/// title's thread, so it declines and the caller runs it now.
+pub(super) fn put_external(_this: This, work: super::External) -> Result<(), super::External> {
+    Err(work)
+}
 
 #[cfg(test)]
 mod tests {
