@@ -32,7 +32,15 @@ use victory_pe::ImportSymbol;
 
 /// The DLL the title imports the API from (it loads the upscaler itself).
 pub const LOADER_DLL: &str = "amd_fidelityfx_loader_xbox.dll";
+/// The upscaler itself. The title loads and calls this one directly on this
+/// build (its five entries are exported there too), so both are served.
+pub const UPSCALER_DLL: &str = "amd_fidelityfx_upscaler_xbox.dll";
 
+
+/// Whether `dll` is either of the title's upscaler modules.
+fn is_upscaler(dll: &str) -> bool {
+    dll.eq_ignore_ascii_case(LOADER_DLL) || dll.eq_ignore_ascii_case(UPSCALER_DLL)
+}
 // Return codes.
 const OK: u32 = 0;
 const PARAMETER: u32 = 6;
@@ -142,7 +150,7 @@ impl ImportResolver for Interpose<'_> {
         let found = self.inner.resolve(dll, symbol);
         // Which of the two conditions blocks this, asked once: the DLL is
         // what the title upscales through and `serving` is what DLSS needs.
-        if dll.eq_ignore_ascii_case(LOADER_DLL) {
+        if is_upscaler(dll) {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
                 tracing::info!(
@@ -153,7 +161,7 @@ impl ImportResolver for Interpose<'_> {
                 );
             });
         }
-        if !dll.eq_ignore_ascii_case(LOADER_DLL) || !streamline::serving() {
+        if !is_upscaler(dll) || !streamline::serving() {
             return found;
         }
         // `found` is usually Missing here: the title's own loader DLL is
@@ -194,21 +202,26 @@ fn original(i: usize) -> Option<*const ()> {
     if address != 0 {
         return Some(address as *const ());
     }
-    // The title's own loader DLL is loaded *after* its imports are bound
+    // The title's own module is loaded *after* its imports are bound
     // (through this same resolver), so the address is not known when the
-    // import is. Look it up in that module now, once it is there, and keep it.
+    // import is. Look it up in the loaded module now, once it is there, and
+    // keep it. Either of the two (the upscaler is what this build calls).
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-    // SAFETY: a NUL-terminated name of a module the title loads.
-    let module = unsafe { GetModuleHandleA(LOADER_DLL.as_ptr()) };
-    if module.is_null() {
-        return None;
-    }
     let mut name = NAMES[i].as_bytes().to_vec();
     name.push(0);
-    // SAFETY: a NUL-terminated export name.
-    let found = unsafe { GetProcAddress(module, name.as_ptr()) }? as usize;
-    ORIGINALS[i].store(found, Relaxed);
-    Some(found as *const ())
+    for dll in [UPSCALER_DLL, LOADER_DLL] {
+        // SAFETY: a NUL-terminated name of a module the title loads.
+        let module = unsafe { GetModuleHandleA(dll.as_ptr()) };
+        if module.is_null() {
+            continue;
+        }
+        // SAFETY: a NUL-terminated export name.
+        if let Some(found) = unsafe { GetProcAddress(module, name.as_ptr()) } {
+            ORIGINALS[i].store(found as usize, Relaxed);
+            return Some(found as *const ());
+        }
+    }
+    None
 }
 
 fn contexts<T>(f: impl FnOnce(&mut HashMap<usize, Created>) -> T) -> T {
@@ -457,7 +470,7 @@ fn upscale(d: &DispatchUpscale, created: &Created, context: usize) -> Upscale {
 pub(crate) fn module() -> crate::HleModule {
     crate::HleModule {
         name: "fidelityfx",
-        dlls: &[LOADER_DLL],
+        dlls: &[LOADER_DLL, UPSCALER_DLL],
         exports: vec![
             crate::HleExport { name: "ffxCreateContext", address: ffxCreateContext as *const () as usize },
             crate::HleExport { name: "ffxDestroyContext", address: ffxDestroyContext as *const () as usize },
@@ -560,7 +573,7 @@ mod tests {
     struct Fixed;
     impl ImportResolver for Fixed {
         fn resolve(&self, dll: &str, _: &ImportSymbol) -> Resolution {
-            if dll.eq_ignore_ascii_case(LOADER_DLL) {
+            if is_upscaler(dll) {
                 Resolution::Found { address: 0x1234, provenance: Provenance::Title }
             } else {
                 Resolution::Missing
