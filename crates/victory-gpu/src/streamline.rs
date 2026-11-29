@@ -865,53 +865,69 @@ fn note(host: &crate::host::HostList, up: &Upscale, id: u64) {
 }
 
 /// The depth target and the two-channel target the title last drew into, when
+/// The depth target and the two-channel target the title last drew into, when
 /// no upscale is recorded: the loader is bound and never called on this build
 /// (proven 22:18 with DLSS both on and off), so frame generation has to be
 /// given the frame's own inputs rather than ones an upscale named.
 static LAST_DEPTH: AtomicUsize = AtomicUsize::new(0);
 static LAST_MOTION: AtomicUsize = AtomicUsize::new(0);
+/// That frame's drawn size, `w << 32 | h` (0 for none).
+static LAST_SIZE: AtomicU64 = AtomicU64::new(0);
+/// Whether the next tag has to reset (the first, and the first after the
+/// frame changed size: a history from another size is not usable).
+static RESET: AtomicBool = AtomicBool::new(true);
 
-/// Whether `this` looks like a motion vector target: a two-channel float at
-/// the size the frame is drawn at.
-fn looks_like_motion(this: This) -> bool {
+/// A texture's size, if it has one.
+fn texture_size(this: This) -> Option<[u32; 2]> {
+    let copy = crate::resource::host_copy(this)?;
+    // SAFETY: a live texture.
+    let desc = unsafe { copy.texture.GetDesc() };
+    let (w, h): (u32, u32) = (desc.Width.try_into().unwrap_or(0), desc.Height);
+    (w > 0 && h > 0).then_some([w, h])
+}
+
+/// Whether `this` looks like a motion vector target: two channels of float
+/// (or a unorm pair) at exactly the size the depth is drawn at, so a shadow
+/// or tile target of the same shape elsewhere is not taken for it.
+fn looks_like_motion(this: This, size: [u32; 2]) -> bool {
     let Some(copy) = crate::resource::host_copy(this) else { return false };
     // SAFETY: a live texture.
     let desc = unsafe { copy.texture.GetDesc() };
-    matches!(desc.Format.0, 34 | 35 | 16 | 10) && desc.Width > 0
+    let (w, h): (u32, u32) = (desc.Width.try_into().unwrap_or(0), desc.Height);
+    matches!(desc.Format.0, 34 | 35 | 16 | 10) && (w, h) == (size[0], size[1])
 }
 
 /// The title drew into `depth` and `targets` (host-side ids, 0 for none).
 pub(crate) fn saw_inputs(depth: usize, targets: &[usize]) {
-    if !FG_READY.load(Acquire) {
+    if !FG_READY.load(Acquire) || depth == 0 {
         return;
     }
-    
-    if depth != 0 && LAST_DEPTH.load(Relaxed) != depth {
-        LAST_DEPTH.store(depth, Relaxed);
+    let Some(size) = texture_size(depth as This) else { return };
+    let packed = (u64::from(size[0]) << 32) | u64::from(size[1]);
+    if LAST_SIZE.swap(packed, Relaxed) != packed {
+        RESET.store(true, Relaxed);
     }
-    if LAST_MOTION.load(Relaxed) == 0 {
-        for &t in targets {
-            if t != 0 && looks_like_motion(t as This) {
-                LAST_MOTION.store(t, Relaxed);
-                break;
-            }
-        }
+    LAST_DEPTH.store(depth, Relaxed);
+    if let Some(motion) = targets.iter().copied().find(|&t| t != 0 && looks_like_motion(t as This, size)) {
+        LAST_MOTION.store(motion, Relaxed);
     }
 }
 
-/// A camera for the no-upscale path: the sizes we have and the usual planes
-/// (the title's own are only known through an upscale, which never comes).
-fn plain_camera(size: [u32; 2]) -> plan::Camera {
+/// A camera for the no-upscale path. The planes, the flags and the unit of the
+/// motion scale are the ones this title used in its own upscaling (far first,
+/// 10000 to 0.15, inverted and HDR, vectors in render pixels): only the sizes
+/// of this frame and the motion vectors themselves differ.
+fn plain_camera(render: [u32; 2], output: [u32; 2]) -> plan::Camera {
     plan::Camera {
         jitter: [0.0, 0.0],
-        motion_scale: [1.0, 1.0],
-        render: size,
-        output: size,
-        near: 0.1,
-        far: 1000.0,
-        fov_y: 0.7,
-        reset: false,
-        flags: 0,
+        motion_scale: [render[0] as f32, render[1] as f32],
+        render,
+        output,
+        near: 10_000.0,
+        far: 0.15,
+        fov_y: 1.0,
+        reset: RESET.swap(false, Relaxed),
+        flags: plan::FFX_HIGH_DYNAMIC_RANGE | plan::FFX_DEPTH_INVERTED | plan::FFX_AUTO_EXPOSURE,
     }
 }
 
@@ -1449,7 +1465,19 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         }
         let depth = crate::resource::host_copy(depth as This)?;
         let motion = crate::resource::host_copy(motion as This)?;
-        Some((id, Source::Host(depth), Source::Host(motion), plain_camera(planes.size)))
+        // SAFETY: live textures, and the depth is the size the frame is drawn
+        // at, which is what the vectors are measured in.
+        let desc = unsafe { depth.texture.GetDesc() };
+        let render = [
+            desc.Width.try_into().unwrap_or(1),
+            desc.Height,
+        ];
+        Some((
+            id,
+            Source::Host(depth),
+            Source::Host(motion),
+            plain_camera(render, planes.size),
+        ))
     });
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     let on = if let Some((id, depth, motion, camera)) = fresh {
