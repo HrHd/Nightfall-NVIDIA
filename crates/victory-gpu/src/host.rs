@@ -3600,9 +3600,52 @@ impl RelayBack {
     }
 }
 
+/// Whether a joined submission's parts go to the card as each is prepared, a
+/// flight of its own, the rest prepared behind it
+/// (`VICTORY_SEND_PARTS_EARLY=1`; off by default; `VICTORY_AB` may name it).
+///
+/// Only done for a joined submission that goes ahead, and a part is sent only
+/// while it writes nothing a later part refreshes (the views shaders pick,
+/// which that check does not see, keep a part with the next where a later
+/// part refreshes them). With result slots for the compares running low the
+/// rest goes as one, which settles first.
+///
+/// Run ow19-move: the submitting thread spent 24.2 ms a frame in the lists'
+/// steps, all of it before the card got any of the submission.
+fn send_parts_early() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_SEND_PARTS_EARLY"))
+}
+
+/// Of [`send_parts_early`], since the last frame line: parts sent early,
+/// parts kept with the next for picked views, submissions whose rest went as
+/// one for the compares' result slots.
+static EARLY: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// The places in a submission of `len` lists where a part sent early ends
+/// ([`send_parts_early`]): the beginnings of `parts` but the first, in order.
+fn early_cuts(parts: &[usize], len: usize) -> Vec<usize> {
+    let mut cuts: Vec<usize> = parts.iter().copied().filter(|&p| p > 0 && p < len).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts
+}
+
+/// The counts of [`EARLY`], for the frame line.
+fn send_parts_early_line(frames: f64) {
+    let [sent, kept, rest] = [0, 1, 2].map(|i| EARLY[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if sent + kept + rest > 0.0 {
+        tracing::info!(
+            "parts of submissions sent early, per frame (VICTORY_SEND_PARTS_EARLY=1): {sent:.1}; {kept:.1} kept with the next \
+             for views shaders pick; {rest:.1} submissions whose rest went as one for the compares' result slots"
+        );
+    }
+}
+
 /// For the frame-rate line, with [`late`]: what the line of flights did
 /// per frame since the last one.
 fn late_line(frames: f64) {
+
     if !late() {
         return;
     }
@@ -5718,7 +5761,106 @@ impl Host {
             batch.refresh_ahead(runs, |list, i| own.as_ref().is_some_and(|own| own.takes(list, i)));
         }
         stage.next("submit: the lists' steps");
-        for list in runs {
+        // Parts sent to the card as each is ready ([`send_parts_early`]): a
+        // flight of its own in the line, the rest prepared behind it.
+        let all_runs = runs;
+        let mut heaps_synced = Some(heaps_synced);
+        let mut this_submission = this_submission;
+        // Lists `[0, done)` have had their steps; `[held, done)` are not sent.
+        let (mut done, mut held) = (0, 0);
+        let cuts = if late && relay() && send_parts_early() { early_cuts(&parts, all_runs.len()) } else { Vec::new() };
+        for &cut in &cuts {
+            // Result slots for the compares running low: the rest as one,
+            // which settles first, as before.
+            if self.card_results_low() {
+                EARLY[2].fetch_add(1, Ordering::Relaxed);
+                break;
+            }
+            stage.next("submit: the lists' steps (a part sent early)");
+            for list in &all_runs[done..cut] {
+                list.run_deferred(&mut batch, &air, |i| own.as_ref().is_some_and(|own| own.takes(list, i)));
+                if let Some(prelude) = list.prelude() {
+                    lists.push(Some(prelude));
+                }
+                lists.push(list.list.cast().ok());
+            }
+            done = cut;
+            batch.fill();
+            batch.flush();
+            let (group, rest) = (&all_runs[held..cut], &all_runs[cut..]);
+            // What shaders may write through views they pick, declared from
+            // here on: a part goes on with the next if the rest refreshes it
+            // (a refresh leaves a range being written alone).
+            let picked = crate::picked::declare(group);
+            if !picked.written.is_empty() {
+                let mut ranges = Vec::new();
+                join_ranges(&mut ranges, picked.written.iter().map(|(_, at, len)| (*at, *at + *len)));
+                if blocked_by(&ranges, rest, false).is_some() {
+                    EARLY[1].fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            }
+            stage.next("submit: a part sent early");
+            crate::shadow::take_snapshots();
+            for (shadow, at, len) in &picked.written {
+                shadow.writing(*at, *len);
+            }
+            let declared = declared_writes(group);
+            let card = self.card_before(&declared, &picked, true);
+            for (shadow, at, bytes) in batch.placed.drain(..) {
+                shadow.placed_copy(at, &bytes);
+            }
+            if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
+                lists.push(Some(check));
+            }
+            if let Some(heaps) = heaps_synced.take() {
+                drop(heaps);
+            }
+            crate::descriptor::make_waiting();
+            *submitted += 1;
+            // SAFETY: closed lists; the fence is ours.
+            let signalled = unsafe {
+                self.queue.ExecuteCommandLists(&lists);
+                self.queue.Signal(&self.fence, *submitted)
+            };
+            awake::sent(&self.device);
+            self.card_sent();
+            if let Err(e) = signalled {
+                fail(format_args!("a part of a submission sent ahead could not be followed by a signal ({e})"));
+            }
+            // In the line as a flight: its declared writes come back when it
+            // lands. Its host lists, the list of steps on the card, texture
+            // read-backs and bottom-of-pipe writes go with the last part,
+            // which lands after it.
+            let back = crate::picked::with(declared, &picked.written);
+            {
+                let mut line = line();
+                let Line { line: items, written, target, .. } = &mut *line;
+                join_ranges(written, back.iter().flat_map(|(_, ranges)| ranges.iter().copied()));
+                *target = *submitted;
+                items.push(Late::Run(Flight {
+                    number: this_submission,
+                    fence: *submitted,
+                    lists: Vec::new(),
+                    order: Vec::new(),
+                    card,
+                    back,
+                    own: None,
+                    texture_back_ranges: Vec::new(),
+                }));
+            }
+            RELAY_MOVED.notify_one();
+            EARLY[0].fetch_add(1, Ordering::Relaxed);
+            lists.clear();
+            held = cut;
+            this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+            crate::shadow::preparing(this_submission);
+        }
+        // The rest, or all of it, as before.
+        let runs = &all_runs[held..];
+        let parts: Vec<usize> = if held == 0 && done == 0 { parts } else { Vec::new() };
+        stage.next("submit: the lists' steps");
+        for list in &all_runs[done..] {
             list.run_deferred(&mut batch, &air, |i| own.as_ref().is_some_and(|own| own.takes(list, i)));
             firsts.push(lists.len());
             if let Some(prelude) = list.prelude() {
@@ -5775,7 +5917,9 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         split.part(4);
         stage.next("submit: waiting for the heaps' records");
-        drop(heaps_synced);
+        if let Some(heaps) = heaps_synced.take() {
+            drop(heaps);
+        }
         // The slots that waited for a texture's host copy, before the
         // lists that may read them run.
         crate::descriptor::make_waiting();
@@ -8813,7 +8957,7 @@ impl Meter {
         let drawn = crate::draw::drawn();
         let frames = f64::from(self.frames);
         let fps = frames / elapsed.as_secs_f64();
-        crate::fpsbox::set(fps);
+        send_parts_early_line(frames);
         METER_FPS_TENTHS.store((fps * 10.0).round().min(99_999.0) as u32, Ordering::Relaxed);
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
@@ -9995,6 +10139,16 @@ mod spare {
 #[cfg(test)]
 mod refresh_tests {
     use super::Batch;
+
+    /// A joined submission's parts end where the next begins: not at its
+    /// first list, nor past its last, each once, in order.
+    #[test]
+    fn parts_sent_early_end_where_the_next_begins() {
+        assert_eq!(super::early_cuts(&[0, 3, 5], 8), vec![3, 5]);
+        assert_eq!(super::early_cuts(&[5, 1, 5, 8, 9], 8), vec![1, 5]);
+        assert!(super::early_cuts(&[], 4).is_empty());
+        assert!(super::early_cuts(&[0], 1).is_empty());
+    }
     use crate::shadow::Shadow;
     use std::sync::Arc;
     use windows_sys::Win32::System::Memory::{
