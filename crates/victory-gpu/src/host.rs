@@ -3619,9 +3619,9 @@ fn send_parts_early() -> bool {
 
 /// Of [`send_parts_early`], since the last frame line: parts sent early,
 /// parts kept with the next for picked views, submissions whose rest went as
-/// one for the compares' result slots.
-static EARLY: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
-
+/// one for the compares' result slots, and parts held for the next
+/// while the card was busy ([`send_when_idle`]).
+static EARLY: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 /// The places in a submission of `len` lists where a part sent early ends
 /// ([`send_parts_early`]): the beginnings of `parts` but the first, in order.
 fn early_cuts(parts: &[usize], len: usize) -> Vec<usize> {
@@ -3633,13 +3633,47 @@ fn early_cuts(parts: &[usize], len: usize) -> Vec<usize> {
 
 /// The counts of [`EARLY`], for the frame line.
 fn send_parts_early_line(frames: f64) {
-    let [sent, kept, rest] = [0, 1, 2].map(|i| EARLY[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    let [sent, kept, rest, unhashed, held] = [0, 1, 2, 3, 4].map(|i| EARLY[i].swap(0, Ordering::Relaxed) as f64 / frames);
     if sent + kept + rest > 0.0 {
         tracing::info!(
             "parts of submissions sent early, per frame (VICTORY_SEND_PARTS_EARLY=1): {sent:.1}; {kept:.1} kept with the next \
-             for views shaders pick; {rest:.1} submissions whose rest went as one for the compares' result slots"
+             for views shaders pick; {rest:.1} submissions whose rest went as one for the compares' result slots; {held:.1} parts held \
+             for the next while the card had more than {} of ours (VICTORY_SEND_WHEN_IDLE={})",
+            send_ahead(),
+            u8::from(send_when_idle()),
         );
     }
+    let _ = unhashed;
+}
+
+/// Whether a part ready to be sent early ([`send_parts_early`]) is held for
+/// the next one while the card has more than [`send_ahead`] of our
+/// submissions unfinished (`VICTORY_SEND_WHEN_IDLE=1`; off by default;
+/// `VICTORY_AB` may name it). Each part sent is a flight: its fills and
+/// flush, declares, snapshots, compare, signal, landing. Held, it goes with
+/// the next part, as one; at most [`send_hold_most`] parts in one.
+fn send_when_idle() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_SEND_WHEN_IDLE") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_SEND_WHEN_IDLE"))
+}
+
+/// Of [`send_when_idle`]: how many of our submissions may be unfinished on
+/// the card and a part still be held (`VICTORY_SEND_AHEAD`, 2: with one the
+/// card finishes it and waits for our fills, flush and send).
+fn send_ahead() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    *MOST.get_or_init(|| std::env::var("VICTORY_SEND_AHEAD").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(2))
+}
+
+/// Of [`send_when_idle`]: the most parts sent as one by holding
+/// (`VICTORY_SEND_HOLD_MOST`, 4).
+fn send_hold_most() -> usize {
+    static MOST: OnceLock<usize> = OnceLock::new();
+    *MOST.get_or_init(|| std::env::var("VICTORY_SEND_HOLD_MOST").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(4).max(1))
 }
 
 /// For the frame-rate line, with [`late`]: what the line of flights did
@@ -4239,6 +4273,13 @@ impl Host {
             }
         });
         Some(clock)
+    }
+
+    /// Our submissions signalled on the queue's fence up to `submitted`
+    /// that the card has not finished ([`send_when_idle`]).
+    fn in_air(&self, submitted: u64) -> u64 {
+        // SAFETY: our fence.
+        submitted.saturating_sub(unsafe { self.fence.GetCompletedValue() })
     }
 
     /// Lists of ours just went to the queue: the clock's signal goes
@@ -5768,6 +5809,9 @@ impl Host {
         let mut this_submission = this_submission;
         // Lists `[0, done)` have had their steps; `[held, done)` are not sent.
         let (mut done, mut held) = (0, 0);
+        // Parts held for the next since the last sent ([`send_when_idle`]).
+        let when_idle = send_when_idle();
+        let mut held_parts = 0usize;
         let cuts = if late && relay() && send_parts_early() { early_cuts(&parts, all_runs.len()) } else { Vec::new() };
         for &cut in &cuts {
             // Result slots for the compares running low: the rest as one,
@@ -5785,6 +5829,14 @@ impl Host {
                 lists.push(list.list.cast().ok());
             }
             done = cut;
+            // The card has enough of ours queued: this part waits for the
+            // next, its fills, flush and bookkeeping with it.
+            if when_idle && held_parts + 1 < send_hold_most() && self.in_air(*submitted) > send_ahead() {
+                held_parts += 1;
+                EARLY[4].fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            held_parts = 0;
             batch.fill();
             batch.flush();
             let (group, rest) = (&all_runs[held..cut], &all_runs[cut..]);
