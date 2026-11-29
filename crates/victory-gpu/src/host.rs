@@ -3954,7 +3954,41 @@ fn declared_writes(runs: &[&HostList]) -> Vec<Declared> {
             }
         }
     }
+    #[cfg(feature = "diagnostics")]
+    census(&back);
     back
+}
+
+/// `VICTORY_DECLARED_CENSUS=<n>`: every `n`th submission, log the largest
+/// declared writes of the frame so far, with the size of the copy they are
+/// in and where in it (a whole buffer written, or a field of it, says which
+/// declarations could be cut and by how much).
+#[cfg(feature = "diagnostics")]
+fn census(back: &[Declared]) {
+    let every = std::env::var("VICTORY_DECLARED_CENSUS").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+    if every == 0 {
+        return;
+    }
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !SEEN.fetch_add(1, Ordering::Relaxed).is_multiple_of(every) {
+        return;
+    }
+    let mut ranges: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for (shadow, list) in back {
+        let span = shadow.span();
+        for &(from, to) in list {
+            ranges.push((to - from, span.1 as usize, from - span.0 as usize, list.len()));
+        }
+    }
+    ranges.sort_unstable_by_key(|r| std::cmp::Reverse(r.0));
+    let bytes: usize = ranges.iter().map(|r| r.0).sum();
+    let top: Vec<String> = ranges
+        .iter()
+        .take(6)
+        .map(|&(len, copy, at, in_copy)| format!("{len}+{at}/{copy} ({in_copy})"))
+        .collect();
+    tracing::info!(bytes, ranges = ranges.len(), "declared shader writes this submission: bytes, ranges, largest as len+at/copy (ranges in that copy)");
+    tracing::info!("declared, largest: {}", top.join(", "));
 }
 
 /// The walls trace (`VICTORY_WALLS_TRACE=1` or `2`; off by default): log

@@ -1910,7 +1910,7 @@ fn find_pieces(scans: Vec<(usize, usize, usize, usize, usize)>) -> Vec<Vec<(usiz
 /// windows outside buffers and in title buffers' copies; bytes compared in
 /// windows, in buffers' copies, and of those in copies of 1 MiB or more;
 /// ranges compared in windows and in buffers' copies.
-static BACK_CLASS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+static BACK_CLASS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 /// For the frame-rate line: where the CPU's search for shader writes goes
 /// (per frame). A copy of a title buffer can go to the card's memory,
@@ -1925,7 +1925,8 @@ pub(crate) fn back_line(frames: f64) {
     tracing::info!(
         "shader writes looked for on the CPU per frame: {:.1} MB compared in {:.0} ranges of windows outside buffers ({:.1} MB \
          snapshotted), {:.1} MB in {:.0} ranges of title buffers' copies ({:.1} MB snapshotted), of them {:.1} MB in copies \
-         of 1 MiB or more (VICTORY_CARD_BUFFERS_MIN_MB=1 would have the card look there)",
+         of 1 MiB or more (VICTORY_CARD_BUFFERS_MIN_MB=1 would have the card look there), and {:.1} MB of them in copies \
+         already in the card's memory",
         mb(c[2]),
         c[5],
         mb(c[0]),
@@ -1933,6 +1934,7 @@ pub(crate) fn back_line(frames: f64) {
         c[6],
         mb(c[1]),
         mb(c[4]),
+        mb(c[7]),
     );
 }
 
@@ -3660,6 +3662,11 @@ impl Shadow {
         BACK_CLASS[ranges].fetch_add(1, Ordering::Relaxed);
         if !self.window && self.len >= 1 << 20 {
             BACK_CLASS[4].fetch_add((to - from) as u64, Ordering::Relaxed);
+        }
+        // Of the copies in the card's memory: those too are looked through
+        // on the CPU (the card hashes only their changes for the copy-back).
+        if self.card.is_some() {
+            BACK_CLASS[7].fetch_add((to - from) as u64, Ordering::Relaxed);
         }
     }
 
@@ -5412,6 +5419,21 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         // memory. Not the big ones `cards` puts in the card's memory: those
         // are read too often to stay in the PC's.
         let big = cards() && (size >= card_limits().0 || card_all());
+        #[cfg(feature = "diagnostics")]
+        if size >= 1 << 20 {
+            // Why a big copy could not go to the card.
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                tracing::info!(
+                    size,
+                    least = card_limits().0,
+                    cards = cards(),
+                    big,
+                    taken = crate::inplace::place_for(key.0, len, false).is_some(),
+                    "a copy of 1 MiB or more, and the switches it meets"
+                );
+            }
+        }
         if !big && let Some(placed) = crate::inplace::place_for(key.0, len, false) {
             entry.shadow = Some(Arc::new(Shadow::placed(placed, key.0, len, false)));
             return entry.shadow.clone();
@@ -5441,6 +5463,10 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
             }
             None => (buffer, None),
         };
+        #[cfg(feature = "diagnostics")]
+        if size >= 1 << 20 {
+            tracing::info!(size, on_card = card.is_some(), big, "a copy of 1 MiB or more: where it went");
+        }
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
         if len >= 16 << 20 {
